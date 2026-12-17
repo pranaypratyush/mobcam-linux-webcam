@@ -11,6 +11,8 @@ pub mod controls;
 pub mod discovery;
 pub mod feeds;
 pub mod https;
+#[cfg(any(test, feature = "mobcam"))]
+pub mod mobcam;
 pub mod net;
 pub mod pairing;
 pub mod phone_client;

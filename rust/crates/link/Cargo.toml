@@ -5,6 +5,9 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+mobcam = []
+
 [dependencies]
 telescope-core.workspace = true
 serde.workspace = true
