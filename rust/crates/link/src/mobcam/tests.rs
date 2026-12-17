@@ -335,6 +335,21 @@ fn drop_one_byte_end_markers_only() {
 }
 
 #[test]
+fn accept_up_to_1080p_in_either_orientation() {
+    for (w, h) in [(1920_u16, 1080_u16), (1080, 1920), (1921, 1080), (1080, 1921), (1081, 1081)] {
+        let mut cfg = config(4, SPS, PPS);
+        cfg[6..8].copy_from_slice(&w.to_be_bytes());
+        cfg[8..10].copy_from_slice(&h.to_be_bytes());
+        let mut feed = open([HELLO, &cfg, &video(0, true, 4, &[IDR])].concat());
+        if matches!((w, h), (1920, 1080) | (1080, 1920)) {
+            feed.read().unwrap();
+        } else {
+            assert_eq!(feed.read().unwrap_err(), FeedEnd::Error("Invalid Mobcam video dimensions".into()));
+        }
+    }
+}
+
+#[test]
 fn stop_interrupts_open_and_live_reads() {
     struct Blocked {
         input: Cursor<Vec<u8>>,

@@ -65,7 +65,7 @@ pub(super) fn next<'a>(stream: &mut impl BufRead, body: &'a mut Vec<u8>) -> io::
         3 => {
             let width = u16::from_be_bytes([body[1], body[2]]);
             let height = u16::from_be_bytes([body[3], body[4]]);
-            if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) {
+            if !(1..=1080).contains(&width.min(height)) || width.max(height) > 1920 {
                 return Err(invalid("Invalid Mobcam video dimensions"));
             }
             let avcc = counted(&body[5..])?;
