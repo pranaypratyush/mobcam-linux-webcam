@@ -402,7 +402,10 @@ fn reader(feed: Mobcam<Duplex>) -> Box<dyn FrameReader> {
 #[test]
 fn real_reader_recovers_at_second_idr_and_decodes_before_the_next_packet() {
     let greys = [40, 65, 90, 115, 140, 165, 190, 215];
-    let Some(packets) = telescope_media::test_h264(&greys, 64, 48, 4, false) else { return };
+    let Some(packets) = telescope_media::test_h264(&greys, 64, 48, 4, false) else {
+        eprintln!("SKIPPED Mobcam reader test: FFmpeg or its libx264 encoder is unavailable");
+        return;
+    };
     let mut bytes = HELLO.to_vec();
     let mut frames = vec![];
     for (i, packet) in packets.iter().enumerate() {
