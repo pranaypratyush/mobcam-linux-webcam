@@ -183,10 +183,10 @@ fn all_parameter_sets_are_carried_once_and_truncation_is_rejected() {
         assert!(Avc::parse(&record[..end]).is_err());
     }
     let avc = Avc::parse(&[&record[..], &[0xfd, 0xf8, 0xf8, 0]].concat()).unwrap();
-    let data = [0, 2, 0x68, 1, 0, 2, 0x65, 0xb8];
+    let data = [0, 2, 0x68, 2, 0, 2, 0x65, 0xb8];
     assert_eq!(avc.picture(&data, true).unwrap().unwrap(), [
         0, 0, 0, 1, 0x67, 100, 0, 31, 0x80, 0, 0, 0, 1, 0x67, 100, 0, 31, 0x40,
-        0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 0xb8, 0, 0, 0, 1, 9, 0xf0,
+        0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x65, 0xb8, 0, 0, 0, 1, 9, 0xf0,
     ]);
     for end in [1, 2, 3, 5, 6, 7] {
         assert!(avc.picture(&data[..end], true).is_err());
@@ -209,6 +209,73 @@ fn a_format_change_ends_the_feed_and_a_fresh_one_waits_for_an_idr() {
         assert!(fresh.is_keyframe(&first.data));
         assert_eq!(fresh.read().unwrap_err(), FeedEnd::Closed);
     }
+}
+
+#[test]
+fn in_band_parameter_changes_require_restart() {
+    let mut start = [HELLO, &config(4, SPS, PPS), &video(0, true, 4, &[IDR])].concat();
+    for set in [SPS, PPS] {
+        let mut changed = set.to_vec();
+        changed[1] ^= 1;
+        let mut feed = open([&start[..], &video(1, true, 4, &[&changed, IDR])].concat());
+        feed.read().unwrap();
+        assert!(matches!(feed.read(), Err(FeedEnd::Error(e)) if e.contains("Restart")));
+    }
+    for units in [vec![SPS, PPS], vec![&[6, 1][..]]] {
+        start.extend(video(1, true, 4, &units));
+    }
+    let mut feed = open(start);
+    feed.read().unwrap();
+    assert_eq!(feed.read().unwrap_err(), FeedEnd::Closed);
+}
+
+#[test]
+fn timestamps_must_fit_signed_nanoseconds_after_conversion_from_microseconds() {
+    let limit_us = i64::MAX as u64 / 1000;
+    let mut feed = open([
+        HELLO, &config(4, SPS, PPS), &video(limit_us, true, 4, &[IDR]), &video(limit_us + 1, false, 4, &[DELTA]),
+    ].concat());
+    feed.read().unwrap();
+    assert_eq!(feed.read().unwrap_err(), FeedEnd::Error("Invalid Mobcam timestamp".into()));
+}
+
+#[test]
+fn reject_invalid_nal_headers_and_excessive_unit_counts() {
+    let cfg = config(1, SPS, PPS);
+    for bad in [0xe5, 0x60] {
+        let mut feed = open([HELLO, &cfg, &video(0, true, 1, &[&[bad, 1], IDR])].concat());
+        assert_eq!(feed.read().unwrap_err(), FeedEnd::Error("Invalid AVC NAL unit".into()));
+    }
+    let mut units = vec![&[6, 1][..]; 4095];
+    units.push(IDR);
+    open([HELLO, &cfg, &video(0, true, 1, &units)].concat()).read().unwrap();
+    units.push(IDR);
+    let mut feed = open([HELLO, &cfg, &video(0, true, 1, &units)].concat());
+    assert_eq!(feed.read().unwrap_err(), FeedEnd::Error("Too many AVC NAL units".into()));
+}
+
+#[test]
+fn check_video_budget_before_reading_and_bound_both_dimensions() {
+    let size = (4 * 1024 * 1024 + 1_u32).to_be_bytes();
+    let mut feed = open([HELLO, &[4], &size].concat());
+    assert_eq!(feed.read().unwrap_err(), FeedEnd::Error("Invalid Mobcam message length".into()));
+    assert!(feed.body.capacity() < u32::from_be_bytes(size) as usize);
+    for offset in [6, 8] {
+        let mut cfg = config(4, SPS, PPS);
+        cfg[offset..offset + 2].copy_from_slice(&4097_u16.to_be_bytes());
+        let mut feed = open([HELLO, &cfg].concat());
+        assert_eq!(feed.read().unwrap_err(), FeedEnd::Error("Invalid Mobcam video dimensions".into()));
+    }
+}
+
+#[test]
+fn reject_invalid_device_details_and_truncated_audio_config() {
+    for json in [br#"{"name":42}"#.as_slice(), br#"{"version":false}"#] {
+        let hello = message(2, &message(1, json));
+        assert!(matches!(Mobcam::open(Duplex::new(hello), OpenStop::default()), Err(FeedEnd::Error(e)) if e.contains("device details")));
+    }
+    let mut feed = open([HELLO, &message(5, &[0, 0, 0, 0xbb, 0x80, 2, 0, 0, 0, 2, 0x11])].concat());
+    assert_eq!(feed.read().unwrap_err(), FeedEnd::Error("Wrong Mobcam field length".into()));
 }
 
 #[test]
