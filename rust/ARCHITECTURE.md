@@ -1,4 +1,4 @@
-<!-- covers: rust/crates/*/Cargo.toml rust/app/tests/architecture.rs rust/app/tests/plugin_removal.rs rust/crates/plugin-host/src rust/crates/core/src/plugin.rs rust/crates/core/src/snapshot.rs rust/app/build.rs rust/crates/plugin-host/tests/plugin_api.txt; checked: 532e11545 -->
+<!-- covers: rust/crates/*/Cargo.toml rust/app/tests/architecture.rs rust/app/tests/plugin_removal.rs rust/crates/plugin-host/src rust/crates/core/src/plugin.rs rust/crates/core/src/snapshot.rs rust/app/build.rs rust/crates/plugin-host/tests/plugin_api.txt; checked: e98aca787 -->
 # How the desktop app is put together
 
 How the desktop app in `rust/` is split up and the rules behind that split, for people changing the code. [crates/shell/README.md](crates/shell/README.md) covers how the window is built and [docs/development/writing-plugins.md](../docs/development/writing-plugins.md) is the guide to writing a plugin. [docs/development/packaging.md](../docs/development/packaging.md#the-update-path) has the update path from the old Python app.
@@ -9,7 +9,7 @@ How the desktop app in `rust/` is split up and the rules behind that split, for 
 |---|---|---|
 | `core` | The plugin API, the event bus, frames, sources, the traits between crates and the settings file | nothing of ours |
 | `ui-kit` | The Slint theme, icons and the shared widgets every card is built from | nothing of ours |
-| `link` | Discovery, pairing, routes over USB and Wi-Fi, sessions, the video feed, the Browser camera's page and server | `core` |
+| `link` | Discovery, pairing, routes over USB and Wi-Fi, sessions, the video feed, the optional Mobcam v1 H.264 adapter, the Browser camera's page and server | `core` |
 | `media` | Decoding with FFmpeg (VA-API on Linux, D3D11VA on Windows), the frame steps on the graphics card and the preview | `core` |
 | `outputs` | Virtual cameras (v4l2loopback, the Windows 11 camera, UnityCapture), the wait screen, Stream output and Webcam | `core` |
 | `audio` | The phone's microphone into a virtual one, RNNoise and the Microphone card | `core` |
