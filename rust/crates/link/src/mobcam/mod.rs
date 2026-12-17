@@ -66,7 +66,7 @@ impl<S: Read + Send> VideoFeed for Mobcam<S> {
             }
             match message.map_err(error)?.ok_or(FeedEnd::Closed)? {
                 Message::Hello => return Err(FeedEnd::Error("Unexpected Mobcam hello".into())),
-                Message::Audio => continue,
+                Message::Audio | Message::Unknown => continue,
                 Message::Config { width, height, avcc } => {
                     let size = (width, height);
                     if let Some(config) = &self.config {

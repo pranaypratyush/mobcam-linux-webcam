@@ -11,6 +11,7 @@ pub(super) enum Message<'a> {
     Config { width: u16, height: u16, avcc: &'a [u8] },
     Video { pts_us: u64, data: &'a [u8] },
     Audio,
+    Unknown,
 }
 
 pub(super) fn greet(stream: &mut impl Write) -> io::Result<()> {
@@ -21,10 +22,7 @@ pub(super) fn greet(stream: &mut impl Write) -> io::Result<()> {
 fn counted(mut bytes: &[u8]) -> io::Result<&[u8]> {
     let mut count = [0; 4];
     bytes.read_exact(&mut count)?;
-    if u32::from_be_bytes(count) as usize != bytes.len() {
-        return Err(invalid("Wrong Mobcam field length"));
-    }
-    Ok(bytes)
+    bytes.get(..u32::from_be_bytes(count) as usize).ok_or_else(|| invalid("Wrong Mobcam field length"))
 }
 
 /// Only EOF between records is a clean close. Reuse one buffer even for interleaved audio.
@@ -42,8 +40,9 @@ pub(super) fn next<'a>(stream: &mut impl BufRead, body: &'a mut Vec<u8>) -> io::
         3 => 9..=64 * 1024,
         4 => 10..=4 * 1024 * 1024,
         5 => 10..=64 * 1024,
-        6 => 9..=64 * 1024,
-        _ => return Err(invalid("Unknown Mobcam message")),
+        6 => 8..=64 * 1024,
+        1 => return Err(invalid("Unexpected Mobcam host hello")),
+        _ => 0..=64 * 1024,
     };
     if !budget.contains(&size) {
         return Err(invalid("Invalid Mobcam message length"));
@@ -85,7 +84,8 @@ pub(super) fn next<'a>(stream: &mut impl BufRead, body: &'a mut Vec<u8>) -> io::
             counted(&body[6..])?;
             Message::Audio
         }
-        _ => Message::Audio,
+        6 => Message::Audio,
+        _ => Message::Unknown,
     };
     Ok(Some(message))
 }

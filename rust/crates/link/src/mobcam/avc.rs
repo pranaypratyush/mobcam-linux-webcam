@@ -21,6 +21,9 @@ fn take<'a>(bytes: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
 fn nal<'a>(bytes: &mut &'a [u8], length: usize) -> io::Result<&'a [u8]> {
     let size = take(bytes, length)?.iter().fold(0usize, |n, &b| n * 256 + b as usize);
     let data = take(bytes, size)?;
+    if matches!(data, [10] | [11]) {
+        return Ok(data);
+    }
     if data.len() < 2 || data[0] & 0x80 != 0 || data[0] & 31 == 0 {
         return Err(invalid("Invalid AVC NAL unit"));
     }
@@ -34,7 +37,7 @@ impl Avc {
     pub(super) fn parse(mut record: &[u8]) -> io::Result<Self> {
         let head = take(&mut record, 6)?;
         let length = usize::from(head[4] & 3) + 1;
-        if head[0] != 1 || length == 3 || head[4] & 0xfc != 0xfc || head[5] & 0xe0 != 0xe0 {
+        if head[0] != 1 || length == 3 {
             return Err(invalid("Invalid AVC configuration"));
         }
         let mut sets = Vec::<Vec<u8>>::new();
@@ -56,7 +59,7 @@ impl Avc {
         // High profiles can carry chroma format, bit depths and a count of SPS extensions.
         if !record.is_empty() && matches!(head[1], 100 | 110 | 122 | 144) {
             let ext = take(&mut record, 4)?;
-            if ext[0] & 0xfc != 0xfc || ext[1] & 0xf8 != 0xf8 || ext[2] & 0xf8 != 0xf8 || ext[3] != 0 {
+            if ext[3] != 0 {
                 return Err(invalid("Unsupported AVC configuration extension"));
             }
         }
@@ -92,6 +95,10 @@ impl Avc {
         let mut sent = Vec::new();
         let mut pending = self.sets.iter().peekable();
         for unit in units {
+            // Count header-only end markers toward the cap, but leave them out of the picture.
+            if unit.len() == 1 {
+                continue;
+            }
             let kind = unit[0] & 31;
             // Supply missing sets before the first slice, and always put SPS before PPS.
             if idr && matches!(kind, 1..=5 | 8) {

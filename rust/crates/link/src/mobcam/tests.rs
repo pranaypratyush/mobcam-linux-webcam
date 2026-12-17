@@ -121,7 +121,7 @@ fn malformed_headers_hello_and_truncated_payloads_fail() {
     }
     let mut frame = video(0, true, 4, &[IDR]);
     frame.pop();
-    for bad in [frame, vec![4, 0xff, 0xff, 0xff, 0xff], message(4, &[0; 9]), message(99, &[]), HELLO.to_vec()] {
+    for bad in [frame, vec![4, 0xff, 0xff, 0xff, 0xff], message(4, &[0; 9]), HELLO.to_vec()] {
         let mut feed = open([HELLO, &config(4, SPS, PPS), &bad].concat());
         assert!(matches!(feed.read(), Err(FeedEnd::Error(_))));
     }
@@ -276,6 +276,62 @@ fn reject_invalid_device_details_and_truncated_audio_config() {
     }
     let mut feed = open([HELLO, &message(5, &[0, 0, 0, 0xbb, 0x80, 2, 0, 0, 0, 2, 0x11])].concat());
     assert_eq!(feed.read().unwrap_err(), FeedEnd::Error("Wrong Mobcam field length".into()));
+}
+
+#[test]
+fn skip_bounded_unknown_messages_between_records() {
+    let mut feed = open([HELLO, &message(99, &[1; 32]), &config(4, SPS, PPS), &message(7, &[]), &video(0, true, 4, &[IDR])].concat());
+    feed.read().unwrap();
+    assert_eq!(feed.read().unwrap_err(), FeedEnd::Closed);
+    let mut large = open([HELLO, &[99, 0, 1, 0, 1]].concat());
+    assert_eq!(large.read().unwrap_err(), FeedEnd::Error("Invalid Mobcam message length".into()));
+    assert!(matches!(open([HELLO, &[99, 0, 0, 0, 2, 0]].concat()).read(), Err(FeedEnd::Error(_))));
+}
+
+#[test]
+fn ignore_extensions_after_counted_fields() {
+    let extended = |record: &[u8]| message(record[0], &[&record[5..], &[0xfa, 0xfb]].concat());
+    let mut feed = open([
+        extended(HELLO), extended(&config(4, SPS, PPS)),
+        extended(&message(5, &[0, 0, 0, 0xbb, 0x80, 2, 0, 0, 0, 0])), video(0, true, 4, &[IDR]),
+    ].concat());
+    feed.read().unwrap();
+    assert_eq!(feed.read().unwrap_err(), FeedEnd::Closed);
+}
+
+#[test]
+fn timestamp_only_audio_is_skipped() {
+    let mut feed = open([HELLO, &message(6, &[0; 8]), &config(4, SPS, PPS), &video(0, true, 4, &[IDR])].concat());
+    feed.read().unwrap();
+    assert_eq!(feed.read().unwrap_err(), FeedEnd::Closed);
+    assert!(matches!(open([HELLO, &message(6, &[0; 7])].concat()).read(), Err(FeedEnd::Error(_))));
+}
+
+#[test]
+fn ignore_reserved_bits_in_avcc() {
+    let mut cfg = config(4, SPS, PPS);
+    cfg[18] = 3;
+    cfg[19] = 1;
+    open([HELLO, &cfg, &video(0, true, 4, &[IDR])].concat()).read().unwrap();
+    let mut high = cfg[14..].to_vec();
+    high[1] = 100;
+    high.extend([1, 0, 0, 0]);
+    Avc::parse(&high).unwrap();
+    *high.last_mut().unwrap() = 1;
+    assert!(Avc::parse(&high).is_err());
+}
+
+#[test]
+fn drop_one_byte_end_markers_only() {
+    let cfg = config(4, SPS, PPS);
+    let mut feed = open([HELLO, &cfg, &video(0, true, 4, &[IDR, &[10], &[11]]), &video(1, false, 4, &[&[11]])].concat());
+    let plain = open([HELLO, &cfg, &video(0, true, 4, &[IDR])].concat()).read().unwrap();
+    assert_eq!(feed.read().unwrap().data, plain.data);
+    assert_eq!(feed.read().unwrap_err(), FeedEnd::Closed);
+    for bad in [0x65, 0x67, 0x68, 0x8a] {
+        let mut feed = open([HELLO, &cfg, &video(0, true, 4, &[&[bad]])].concat());
+        assert!(matches!(feed.read(), Err(FeedEnd::Error(_))));
+    }
 }
 
 #[test]
