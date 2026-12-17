@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Podcast Camera (iPhone + Telescope)
+Comment=Start the iPhone camera bridge and Telescope
+Exec=podcast-cam up
+Terminal=true
+Categories=AudioVideo;

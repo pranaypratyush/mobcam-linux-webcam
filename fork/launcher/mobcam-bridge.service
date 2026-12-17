@@ -1,0 +1,12 @@
+[Unit]
+Description=Mobcam bridge: iPhone (Moblin over USB) to the Mobcam virtual camera, decoded on the NVIDIA GPU
+After=default.target
+
+[Service]
+ExecStart=%h/.local/share/podcast-cam/bin/mobcam-virtualcam --device /dev/video20 --no-audio
+Restart=always
+RestartSec=3
+Nice=5
+
+[Install]
+WantedBy=default.target

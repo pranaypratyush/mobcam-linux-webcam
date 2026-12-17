@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# podcast-cam: iPhone (Moblin, USB) -> Mobcam bridge (NVIDIA GPU decode) -> Telescope -> "Telescope" virtual camera.
+# Usage: podcast-cam [up|doctor|status|down|logs|help]     (no argument = up)
+P=${PODCAST_CAM_HOME:-$HOME/.local/share/podcast-cam}
+NODE=/dev/video20 UNIT=mobcam-bridge.service
+ok(){ printf '  [ok]   %s\n' "$*"; }; bad(){ printf '  [FIX]  %s\n' "$*"; FAIL=1; }; note(){ printf '  [note] %s\n' "$*"; }
+
+doctor() {
+  FAIL=0; echo "Podcast camera check"
+  if [ -e "$NODE" ] && v4l2-ctl -d "$NODE" --info 2>/dev/null | grep Mobcam >/dev/null; then ok "virtual camera $NODE (Mobcam) exists"
+  else bad "virtual camera $NODE is missing. Run once: bash $P/sudo-once.sh   (then reboot), or for now: sudo v4l2loopback-ctl add -n Mobcam -x 1 $NODE"; fi
+  if nvidia-smi -L >/dev/null 2>&1 && ls /usr/lib/libnvcuvid.so* >/dev/null 2>&1; then ok "NVIDIA GPU and hardware video decoder present"
+  else bad "NVIDIA driver or libnvcuvid missing: video will decode on the CPU instead"; fi
+  if idevice_id -l 2>/dev/null | grep . >/dev/null; then ok "iPhone is connected over USB"
+  else bad "iPhone not seen. Plug it into a USB-A port with the Lightning cable, unlock it, tap Trust."; fi
+  if idevicepair validate 2>&1 | grep -i success >/dev/null; then ok "iPhone is paired and trusted"
+  else bad "iPhone is not trusted: unlock it, replug, tap Trust, then run: idevicepair pair"; fi
+  if systemctl --user is-active --quiet $UNIT; then ok "bridge service is running"
+  else bad "bridge service is stopped: run: podcast-cam up"; fi
+  local log; log=$(journalctl --user -u $UNIT -n 60 --no-pager 2>/dev/null || true)
+  if echo "$log" | grep "decoding .* in h264_cuvid\|decoding .* in hevc_cuvid" >/dev/null; then ok "video is decoding on the NVIDIA GPU: $(echo "$log" | grep -o 'decoding [^|]*' | tail -1)"
+  elif echo "$log" | grep "decoding " >/dev/null; then note "video is decoding, but not on the GPU: $(echo "$log" | grep -o 'decoding .*' | tail -1)"
+  else note "no video yet. On the phone: open Moblin, start the Mobcam stream (1080p, H.264, 30 fps, low-light boost OFF), keep the screen on."; fi
+  if [ -x "$P/bin/telescope-rs" ]; then ok "Telescope is installed"; else bad "Telescope binary missing in $P/bin"; fi
+  return $FAIL
+}
+case "${1:-up}" in
+  up) doctor || true; systemctl --user daemon-reload; systemctl --user enable --now $UNIT >/dev/null 2>&1
+      export LD_LIBRARY_PATH="$P/lib" TELESCOPE_WEBCAM_LOOPBACK=1; T="$P/bin/telescope-rs"
+      if timeout 10 "$T" --list-actions >/dev/null 2>&1; then echo "Telescope is already running."
+      else "$T" "${@:2}" & TP=$!
+        for _ in $(seq 1 40); do timeout 10 "$T" --list-actions >/dev/null 2>&1 && break; sleep 0.5; done
+        echo "Telescope started."; fi
+      PICKED=0; for _ in $(seq 1 30); do
+        if timeout 20 "$T" --action phone.pick op=set option=webcam:video20 2>/dev/null | grep "Mobcam" >/dev/null; then PICKED=1; break; fi; sleep 1; done
+      if [ $PICKED = 1 ]; then sleep 2; timeout 20 "$T" --action streaming.start_stop mode=start
+      else echo "Could not select the Mobcam camera yet: in Telescope pick Source -> Webcam -> Mobcam, then Start. Check: podcast-cam doctor"; fi
+      echo "Ready: call apps see the camera named \"Telescope\" (1080p). Use Telescope's window for effects. Close it to finish; \`podcast-cam down\` stops the bridge."
+      if [ -n "${TP:-}" ]; then wait "$TP"; fi ;;
+  doctor|status) doctor ;;
+  down) systemctl --user disable --now $UNIT && echo "bridge stopped (close the Telescope window to stop it)" ;;
+  logs) journalctl --user -u $UNIT -n 40 --no-pager | sed -E 's/[0-9A-F]{8}-[0-9A-F]{16}/<phone>/g' ;;
+  *) sed -n 3,4p "$0" ;;
+esac
