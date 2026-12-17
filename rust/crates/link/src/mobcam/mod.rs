@@ -104,3 +104,6 @@ impl<S: Read + Send> VideoFeed for Mobcam<S> {
         self.due
     }
 }
+
+#[cfg(test)]
+mod tests;
