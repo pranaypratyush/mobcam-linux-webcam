@@ -1,5 +1,6 @@
 use super::*;
 use std::io::Cursor;
+use std::sync::mpsc;
 use telescope_core::media::{DecodeOptions, FrameReader, Media};
 use telescope_media::FfmpegMedia;
 
@@ -12,17 +13,27 @@ const DELTA: &[u8] = &[0x41, 0xe0];
 struct Duplex {
     input: Cursor<Vec<u8>>,
     chunk: usize,
+    more: Option<mpsc::Receiver<Vec<u8>>>,
     written: Vec<u8>,
 }
 
 impl Duplex {
     fn new(input: Vec<u8>) -> Self {
-        Self { input: Cursor::new(input), chunk: 1, written: vec![] }
+        Self { input: Cursor::new(input), chunk: 1, more: None, written: vec![] }
     }
 }
 
 impl Read for Duplex {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.input.position() == self.input.get_ref().len() as u64 {
+            if let Some(more) = &self.more {
+                match more.recv_timeout(std::time::Duration::from_secs(3)) {
+                    Ok(packet) => self.input = Cursor::new(packet),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(0),
+                    Err(mpsc::RecvTimeoutError::Timeout) => return Err(io::Error::other("Still waiting for the previous picture")),
+                }
+            }
+        }
         let n = buf.len().min(self.chunk);
         self.chunk = (self.chunk * 3).min(8192);
         self.input.read(&mut buf[..n])
@@ -147,6 +158,7 @@ fn nal_lengths_order_and_recovery_without_the_sync_flag() {
                 data.extend([0, 0, 0, 1]);
                 data.extend(*unit);
             }
+            data.extend([0, 0, 0, 1, 9, 0xf0]);
             data
         };
         assert_eq!(feed.read().unwrap().data, annex(&[SPS, PPS, &[6, 1], IDR, &[0x65, 2]]));
@@ -174,7 +186,7 @@ fn all_parameter_sets_are_carried_once_and_truncation_is_rejected() {
     let data = [0, 2, 0x68, 1, 0, 2, 0x65, 0xb8];
     assert_eq!(avc.picture(&data, true).unwrap().unwrap(), [
         0, 0, 0, 1, 0x67, 100, 0, 31, 0x80, 0, 0, 0, 1, 0x67, 100, 0, 31, 0x40,
-        0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 0xb8,
+        0, 0, 0, 1, 0x68, 1, 0, 0, 0, 1, 0x68, 2, 0, 0, 0, 1, 0x65, 0xb8, 0, 0, 0, 1, 9, 0xf0,
     ]);
     for end in [1, 2, 3, 5, 6, 7] {
         assert!(avc.picture(&data[..end], true).is_err());
@@ -201,7 +213,6 @@ fn a_format_change_ends_the_feed_and_a_fresh_one_waits_for_an_idr() {
 
 #[test]
 fn stop_interrupts_open_and_live_reads() {
-    use std::sync::mpsc;
     struct Blocked {
         input: Cursor<Vec<u8>>,
         blocked: mpsc::Sender<()>,
@@ -245,39 +256,17 @@ fn stop_interrupts_open_and_live_reads() {
     }
 }
 
-// Like UDP, the live feed sends whole pictures without trailing delimiters. At end of file
-// only, flush the parser's pending picture with the delimiter the Android app uses.
-struct Finite {
-    feed: Mobcam<Duplex>,
-    flushed: bool,
-}
-
-impl VideoFeed for Finite {
-    fn read(&mut self) -> Result<Packet, FeedEnd> {
-        match self.feed.read() {
-            Err(FeedEnd::Closed) if !self.flushed => {
-                self.flushed = true;
-                Ok(Packet { data: vec![0, 0, 0, 1, 9, 0xf0], time_ns: monotonic_ns() })
-            }
-            other => other,
-        }
-    }
-
-    fn stopper(&self) -> Box<dyn FeedStopper> { self.feed.stopper() }
-    fn is_keyframe(&self, data: &[u8]) -> bool { self.feed.is_keyframe(data) }
-    fn show_at_ns(&mut self) -> Option<u64> { self.feed.show_at_ns() }
-}
-
 fn reader(feed: Mobcam<Duplex>) -> Box<dyn FrameReader> {
     let decoder = FfmpegMedia.decoder(Codec::H264, &DecodeOptions::default()).unwrap();
-    FfmpegMedia.frame_reader(Box::new(Finite { feed, flushed: false }), decoder).unwrap()
+    FfmpegMedia.frame_reader(Box::new(feed), decoder).unwrap()
 }
 
 #[test]
-fn real_reader_recovers_at_second_idr_and_finishes_the_last_picture() {
+fn real_reader_recovers_at_second_idr_and_decodes_before_the_next_packet() {
     let greys = [40, 65, 90, 115, 140, 165, 190, 215];
     let Some(packets) = telescope_media::test_h264(&greys, 64, 48, 4, false) else { return };
     let mut bytes = HELLO.to_vec();
+    let mut frames = vec![];
     for (i, packet) in packets.iter().enumerate() {
         let starts: Vec<_> = packet.windows(3).enumerate().filter(|(_, w)| *w == [0, 0, 1]).map(|(i, _)| i).collect();
         let mut units = Vec::new();
@@ -292,15 +281,24 @@ fn real_reader_recovers_at_second_idr_and_finishes_the_last_picture() {
             continue; // Lost the first IDR. No delta before the second can decode.
         }
         units.retain(|u| !matches!(u[0] & 31, 7 | 8));
-        bytes.extend(video(i as u64 * 33_333, i == 1, 4, &units));
+        frames.push(video(i as u64 * 33_333, i == 1, 4, &units));
     }
-    let mut reader = reader(open(bytes));
-    for grey in &greys[4..] {
+    let (send, more) = mpsc::channel();
+    let mut stream = Duplex::new(bytes);
+    stream.more = Some(more);
+    let mut reader = reader(Mobcam::open(stream, OpenStop::default()).unwrap().1);
+    for (i, packet) in (1..).zip(frames) {
+        send.send(packet).unwrap();
+        if i < 4 {
+            continue;
+        }
+        let grey = &greys[i];
         let frame = reader.read().unwrap().frame;
         assert_eq!((frame.width, frame.height), (64, 48));
         let y = frame.data[..64 * 48].iter().map(|&v| v as f64).sum::<f64>() / (64.0 * 48.0);
         assert!((y - (16.0 + *grey as f64 * 219.0 / 255.0)).abs() < 3.0, "{y} for {grey}");
     }
+    drop(send);
     assert!(matches!(reader.read(), Err(FeedEnd::Closed)));
 }
 
@@ -338,7 +336,9 @@ fn offline_fixture() {
         assert!((before..=monotonic_ns()).contains(&packet.time_ns));
         assert_eq!(feed.show_at_ns(), Some(timing.due(made * 1000, packet.time_ns)));
         assert_eq!(feed.is_keyframe(&packet.data), keys.iter().any(|k| k == i));
-        dump.write_all(&packet.data).unwrap();
+        // A final AUD at EOF would announce an empty next picture to strict file decoders.
+        let data = if i + 1 == times.len() { packet.data.strip_suffix(&[0, 0, 0, 1, 9, 0xf0]).unwrap() } else { &packet.data };
+        dump.write_all(data).unwrap();
     }
     assert_eq!(feed.read().unwrap_err(), FeedEnd::Closed);
 
@@ -350,8 +350,7 @@ fn offline_fixture() {
         let mut frames = reader(open(input.clone()));
         for i in 0..times.len() {
             reference.read_exact(&mut pixels).unwrap();
-            // Picture 1 is already in the parser when picture 0 comes out.
-            if stall && i > 1 && i < keys[1].as_u64().unwrap() as usize {
+            if stall && i > 0 && i < keys[1].as_u64().unwrap() as usize {
                 continue;
             }
             let frame = frames.read().unwrap().frame;

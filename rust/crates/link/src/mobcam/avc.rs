@@ -4,6 +4,8 @@ use super::wire::invalid;
 use std::io;
 
 const START: &[u8] = &[0, 0, 0, 1];
+// Close the picture in the streaming parser before the next packet arrives.
+const AUD: &[u8] = &[0, 0, 0, 1, 9, 0xf0];
 
 pub(super) struct Avc {
     length: usize,
@@ -86,7 +88,7 @@ impl Avc {
         if !idr && (waiting || !slice) {
             return Ok(None);
         }
-        let mut out = Vec::with_capacity(units.iter().map(|u| u.len() + START.len()).sum::<usize>());
+        let mut out = Vec::with_capacity(units.iter().map(|u| u.len() + START.len()).sum::<usize>() + AUD.len());
         let mut sent = Vec::new();
         let mut pending = self.sets.iter().peekable();
         for unit in units {
@@ -104,6 +106,7 @@ impl Avc {
                 out.extend_from_slice(unit);
             }
         }
+        out.extend_from_slice(AUD);
         Ok(Some(out))
     }
 }
